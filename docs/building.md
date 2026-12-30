@@ -105,6 +105,9 @@ make TDX=1
 sudo make TDX=1 install
 ```
 
+For host prerequisites, building the matching `libkrunfw-tdx.so.6`, and a
+step-by-step smoke-test guide, see [Verifying libkrun with Intel TDX](tdx.md).
+
 > **Note**: The legacy qboot firmware path supports only 1 vCPU and up to 3072 MiB of memory. Use TD-Shim (for example, `launch-tee --td-shim PATH`) for guests with multiple vCPUs or more memory.
 
 ---

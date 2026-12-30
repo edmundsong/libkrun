@@ -1,0 +1,2 @@
+bb2f5394e840fd66aee588e3b00a549da8ded854343837a60f6fddb1fd79648b  cc-build/tdx-companion/patches/libkrun-linux-tdx-ioapic-vmcalls.patch
+efd979867af5339bf236659f5bd51b91f7ed653605bf5633f60cbc8627c98aeb  cc-build/tdx-companion/qboot/tdx-bios.bin

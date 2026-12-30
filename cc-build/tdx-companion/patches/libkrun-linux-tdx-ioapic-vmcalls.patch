@@ -1,0 +1,79 @@
+diff --git a/arch/x86/kernel/apic/io_apic.c b/arch/x86/kernel/apic/io_apic.c
+index 7d7175d01..3fe64409a 100644
+--- a/arch/x86/kernel/apic/io_apic.c
++++ b/arch/x86/kernel/apic/io_apic.c
+@@ -67,6 +67,9 @@
+ #include <asm/apic.h>
+ #include <asm/pgtable.h>
+ #include <asm/x86_init.h>
++#include <asm/shared/tdx.h>
++#include <asm/coco.h>
++#include <uapi/asm/vmx.h>
+ 
+ #define	for_each_ioapic(idx)		\
+ 	for ((idx) = 0; (idx) < nr_ioapics; (idx)++)
+@@ -261,17 +264,51 @@ static __attribute_const__ struct io_apic __iomem *io_apic_base(int idx)
+ 		+ (mpc_ioapic_addr(idx) & ~PAGE_MASK);
+ }
+ 
++static void io_apic_hcall_write(unsigned int apic, unsigned int offset,
++				 unsigned int value)
++{
++	struct tdx_module_args args = {
++		.r10 = TDX_HYPERCALL_STANDARD,
++		.r11 = hcall_func(EXIT_REASON_EPT_VIOLATION),
++		.r12 = sizeof(value),
++		.r13 = 1,
++		.r14 = cc_mkdec(mpc_ioapic_addr(apic) + offset),
++		.r15 = value,
++	};
++
++	__tdx_hypercall(&args);
++}
++
++static unsigned int io_apic_hcall_read(unsigned int apic, unsigned int reg)
++{
++	struct tdx_module_args args = {
++		.r10 = TDX_HYPERCALL_STANDARD,
++		.r11 = hcall_func(EXIT_REASON_EPT_VIOLATION),
++		.r12 = sizeof(u32),
++		.r13 = 0,
++		.r14 = cc_mkdec(mpc_ioapic_addr(apic) + 0x10),
++	};
++	io_apic_hcall_write(apic, 0, reg);
++	__tdx_hypercall(&args);
++	return args.r11;
++}
++
+ static inline void io_apic_eoi(unsigned int apic, unsigned int vector)
+ {
+ 	struct io_apic __iomem *io_apic = io_apic_base(apic);
+ 
+-	writel(vector, &io_apic->eoi);
++	if (cpu_feature_enabled(X86_FEATURE_TDX_GUEST))
++		io_apic_hcall_write(apic, 0x40, vector);
++	else
++		writel(vector, &io_apic->eoi);
+ }
+ 
+ unsigned int native_io_apic_read(unsigned int apic, unsigned int reg)
+ {
+ 	struct io_apic __iomem *io_apic = io_apic_base(apic);
+ 
++	if (cpu_feature_enabled(X86_FEATURE_TDX_GUEST))
++		return io_apic_hcall_read(apic, reg);
+ 	writel(reg, &io_apic->index);
+ 	return readl(&io_apic->data);
+ }
+@@ -281,6 +318,11 @@ static void io_apic_write(unsigned int apic, unsigned int reg,
+ {
+ 	struct io_apic __iomem *io_apic = io_apic_base(apic);
+ 
++	if (cpu_feature_enabled(X86_FEATURE_TDX_GUEST)) {
++		io_apic_hcall_write(apic, 0, reg);
++		io_apic_hcall_write(apic, 0x10, value);
++		return;
++	}
+ 	writel(reg, &io_apic->index);
+ 	writel(value, &io_apic->data);
+ }
