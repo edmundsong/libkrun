@@ -33,6 +33,9 @@ resolver = "2"
 ffier = "0.4.1"
 ffier-builtins = "0.4.1"
 
+[patch.crates-io]
+ffier-impl = { path = "vendor/ffier-impl" }
+
 [profile.release]
 #panic = "abort"
 lto = true

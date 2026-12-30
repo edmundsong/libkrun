@@ -377,8 +377,6 @@ dependencies = [
 [[package]]
 name = "ffier-impl"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9b58f2b19b162a1cf128f1217db8d3e422ce6c2e6fc8c1b2787eff024e6b2fa"
 dependencies = [
  "ffier-schema",
  "proc-macro2",
