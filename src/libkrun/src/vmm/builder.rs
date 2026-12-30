@@ -717,16 +717,26 @@ fn measure_tdshim_regions(
         .as_ref()
         .ok_or(StartMicrovmError::MissingKernelConfig)?
         .entry_addr;
-    // When an initrd is present, the HOB entry point is backed up by
-    // TRAMPOLINE_SIZE so td-shim lands on the boot_params trampoline
-    // that patches initrd address/size before jumping to startup_64.
-    let hob_entry_point = if vm_resources.initrd_bundle.is_some() {
-        startup_64 - tdshim::TRAMPOLINE_SIZE
+    let hob_entry_point = if let (Some(kernel), Some(initrd)) =
+        (&vm_resources.kernel_bundle, &vm_resources.initrd_bundle)
+    {
+        tdshim::initrd_trampoline_addr(
+            arch::x86_64::layout::INITRD_SEV_START,
+            initrd.size,
+            kernel.guest_addr,
+        )
+        .map_err(|e| StartMicrovmError::TdShimError(format!("{e}")))?
     } else {
         startup_64
     };
+    let madt = arch::x86_64::tdshim_madt(vm_resources.vm_config().vcpu_count.unwrap_or(1));
     td_shim
-        .generate_hobs(guest_memory, hob_entry_point, &ram_regions)
+        .generate_hobs(
+            guest_memory,
+            hob_entry_point,
+            &ram_regions,
+            &[madt.as_slice()],
+        )
         .map_err(|e| StartMicrovmError::TdShimError(format!("{e}")))?;
 
     // All RAM regions (attributes=0, add but don't measure), plus the
@@ -916,8 +926,8 @@ pub fn build_microvm(
         kernel_cmdline.insert_str(cmdline).unwrap();
     }
 
-    // Write the TD-Shim initrd trampoline and firmware sections into guest memory
-    // BEFORE setup_vm()/memory_init(). At this point the GuestMemoryMmap is backed
+    // Write the TD-Shim firmware sections into guest memory BEFORE
+    // setup_vm()/memory_init(). At this point the GuestMemoryMmap is backed
     // by plain anonymous mmap pages. Once KVM registers the memory slots (memory_init),
     // pages become KVM_MEM_PRIVATE and TDH.MEM.PAGE.ADD copies the shared content to
     // the TD's private memory — so any writes here are guaranteed to reach the TD.
@@ -933,15 +943,23 @@ pub fn build_microvm(
         )
         .map_err(|e| StartMicrovmError::Internal(Error::ConfigureSystem(e)))?;
 
-        if let (Some(kernel_bundle), Some(initrd_bundle)) =
+        if let (Some(kernel), Some(initrd)) =
             (&vm_resources.kernel_bundle, &vm_resources.initrd_bundle)
         {
-            let trampoline_addr = kernel_bundle.entry_addr - tdshim::TRAMPOLINE_SIZE;
+            let trampoline_addr = tdshim::initrd_trampoline_addr(
+                arch::x86_64::layout::INITRD_SEV_START,
+                initrd.size,
+                kernel.guest_addr,
+            )
+            .map_err(|e| StartMicrovmError::TdShimError(format!("{e}")))?;
             let trampoline = tdshim::build_boot_params_trampoline(
-                arch::x86_64::layout::INITRD_SEV_START as u32,
-                initrd_bundle.size.try_into().unwrap(),
-                arch::x86_64::layout::CMDLINE_START as u32,
-            );
+                arch::x86_64::layout::INITRD_SEV_START.try_into().unwrap(),
+                initrd.size.try_into().unwrap(),
+                arch::x86_64::layout::CMDLINE_START.try_into().unwrap(),
+                trampoline_addr,
+                kernel.entry_addr,
+            )
+            .map_err(|e| StartMicrovmError::TdShimError(format!("{e}")))?;
             guest_memory
                 .write(&trampoline, GuestAddress(trampoline_addr))
                 .map_err(|e| StartMicrovmError::TdShimError(format!("{e}")))?;

@@ -188,7 +188,7 @@ fn build_fadt(dsdt_addr: u64) -> Vec<u8> {
 
 /// Builds an ACPI 6.x MADT with one Processor Local APIC entry per vCPU
 /// and one I/O APIC entry.
-fn build_madt(num_cpus: u8) -> Vec<u8> {
+pub(super) fn build_madt(num_cpus: u8) -> Vec<u8> {
     let mut madt = MADT::new(
         *b"LIBKRN",
         *b"KRUNAPIC",

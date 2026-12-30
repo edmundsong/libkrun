@@ -290,6 +290,12 @@ pub fn setup_mptable_for_tdshim(guest_mem: &GuestMemoryMmap, num_cpus: u8) -> su
     mptable::setup_mptable(guest_mem, num_cpus).map_err(Error::MpTableSetup)
 }
 
+/// Builds the MADT that the TD-Shim VMM HOB must provide, including the IOAPIC.
+#[cfg(feature = "tdx")]
+pub fn tdshim_madt(num_cpus: u8) -> Vec<u8> {
+    acpi::build_madt(num_cpus)
+}
+
 /// Configures the system and should be called once per vm before starting vcpu threads.
 ///
 /// # Arguments

@@ -12,6 +12,9 @@ const HOB_TYPE_RESOURCE: u16 = 0x0003;
 const HOB_TYPE_GUID_EXT: u16 = 0x0004;
 const HOB_TYPE_END: u16 = 0xFFFF;
 const EFI_RESOURCE_SYSTEM_MEMORY: u32 = 0x00000000;
+const ACPI_TABLE_HOB_GUID: [u8; 16] = [
+    0x70, 0x58, 0x0c, 0x6a, 0xed, 0xd4, 0xf4, 0x44, 0xa1, 0x35, 0xdd, 0x23, 0x8b, 0x6f, 0x0c, 0x8d,
+];
 // PRESENT | INITIALIZED | TESTED (bits 0–2). 0x307 would also set
 // WRITE_PROTECTED | EXECUTION_PROTECTED, which is wrong for system RAM.
 // td-shim ignores those bits today, but QEMU uses 0x7 and so do we.
@@ -31,6 +34,8 @@ pub enum Error {
     MissingBfv,
     MissingTdHob,
     HobRegionTooSmall,
+    TrampolinePlacement,
+    TrampolineJumpOutOfRange,
     GuestMemory(vm_memory::GuestMemoryError),
 }
 
@@ -44,6 +49,12 @@ impl Display for Error {
             Self::MissingBfv => write!(f, "TDShim missing BFV section"),
             Self::MissingTdHob => write!(f, "TDShim missing TD HOB section"),
             Self::HobRegionTooSmall => write!(f, "TDShim TD HOB region too small"),
+            Self::TrampolinePlacement => {
+                write!(f, "Unable to place TDShim boot-parameter trampoline safely")
+            }
+            Self::TrampolineJumpOutOfRange => {
+                write!(f, "TDShim boot-parameter trampoline target is out of range")
+            }
             Self::GuestMemory(e) => {
                 write!(f, "Unable to write TDShim data to guest memory: {e}")
             }
@@ -186,11 +197,42 @@ fn append<T: ByteValued>(buf: &mut Vec<u8>, val: &T) {
     buf.extend_from_slice(val.as_slice());
 }
 
-pub fn write_hob_chain(
+#[cfg(test)]
+fn write_hob_chain(
     out: &mut [u8],
     hob_region_addr: u64,
     memory_regions: &[(u64, u64)],
     kernel_entry_addr: u64,
+) -> Result<()> {
+    write_hob_chain_with_acpi(out, hob_region_addr, memory_regions, kernel_entry_addr, &[])
+}
+
+fn append_acpi_table_hob(chain: &mut Vec<u8>, table: &[u8]) -> Result<()> {
+    let unaligned_len = mem::size_of::<GuidExtHobHeader>() + table.len();
+    let hob_len = unaligned_len
+        .checked_add(7)
+        .map(|len| len & !7)
+        .ok_or(Error::HobRegionTooSmall)?;
+    let hob_len = u16::try_from(hob_len).map_err(|_| Error::HobRegionTooSmall)?;
+
+    append(
+        chain,
+        &GuidExtHobHeader {
+            header: HobHeader::new(HOB_TYPE_GUID_EXT, hob_len),
+            name: ACPI_TABLE_HOB_GUID,
+        },
+    );
+    chain.extend_from_slice(table);
+    chain.resize(chain.len() + (usize::from(hob_len) - unaligned_len), 0);
+    Ok(())
+}
+
+fn write_hob_chain_with_acpi(
+    out: &mut [u8],
+    hob_region_addr: u64,
+    memory_regions: &[(u64, u64)],
+    kernel_entry_addr: u64,
+    acpi_tables: &[&[u8]],
 ) -> Result<()> {
     let mut chain: Vec<u8> = Vec::new();
 
@@ -206,6 +248,10 @@ pub fn write_hob_chain(
                 ..Default::default()
             },
         );
+    }
+
+    for table in acpi_tables {
+        append_acpi_table_hob(&mut chain, table)?;
     }
 
     append(
@@ -233,17 +279,39 @@ pub fn write_hob_chain(
     Ok(())
 }
 
-/// Size of the boot_params trampoline placed just before startup_64.
 pub const TRAMPOLINE_SIZE: u64 = 38;
+const TRAMPOLINE_ALIGNMENT: u64 = 0x1000;
 
-/// td-shim builds its own boot_params without ramdisk or cmdline fields.
-/// This trampoline runs just before startup_64 and patches them in via RSI,
-/// so the kernel finds the initrd and command line normally.
+pub fn initrd_trampoline_addr(
+    initrd_addr: u64,
+    initrd_size: usize,
+    kernel_start: u64,
+) -> Result<u64> {
+    let initrd_end = initrd_addr
+        .checked_add(u64::try_from(initrd_size).map_err(|_| Error::TrampolinePlacement)?)
+        .ok_or(Error::TrampolinePlacement)?;
+    let trampoline_addr = initrd_end
+        .checked_add(TRAMPOLINE_ALIGNMENT - 1)
+        .ok_or(Error::TrampolinePlacement)?
+        & !(TRAMPOLINE_ALIGNMENT - 1);
+    let trampoline_end = trampoline_addr
+        .checked_add(TRAMPOLINE_SIZE)
+        .ok_or(Error::TrampolinePlacement)?;
+
+    if trampoline_addr < initrd_end || trampoline_end > kernel_start {
+        return Err(Error::TrampolinePlacement);
+    }
+
+    Ok(trampoline_addr)
+}
+
 pub fn build_boot_params_trampoline(
     initrd_addr: u32,
     initrd_size: u32,
     cmdline_addr: u32,
-) -> Vec<u8> {
+    trampoline_addr: u64,
+    kernel_entry_addr: u64,
+) -> Result<Vec<u8>> {
     const BP_RAMDISK_IMAGE: u32 = 0x218;
     const BP_RAMDISK_SIZE: u32 = 0x21c;
     const BP_CMD_LINE_PTR: u32 = 0x228;
@@ -256,17 +324,27 @@ pub fn build_boot_params_trampoline(
 
     let mut code = Vec::with_capacity(TRAMPOLINE_SIZE as usize);
     for (offset, value) in patches {
-        // mov eax, imm32
         code.push(0xB8);
         code.extend_from_slice(&value.to_le_bytes());
-        // mov [rsi+disp32], eax
         code.extend_from_slice(&[0x89, 0x86]);
         code.extend_from_slice(&offset.to_le_bytes());
     }
-    // jmp +0 (startup_64 immediately follows)
-    code.extend_from_slice(&[0xE9, 0x00, 0x00, 0x00, 0x00]);
+
+    let next_instruction = trampoline_addr
+        .checked_add(TRAMPOLINE_SIZE)
+        .ok_or(Error::TrampolineJumpOutOfRange)?;
+    let target = i64::try_from(kernel_entry_addr).map_err(|_| Error::TrampolineJumpOutOfRange)?;
+    let next = i64::try_from(next_instruction).map_err(|_| Error::TrampolineJumpOutOfRange)?;
+    let displacement = i32::try_from(
+        target
+            .checked_sub(next)
+            .ok_or(Error::TrampolineJumpOutOfRange)?,
+    )
+    .map_err(|_| Error::TrampolineJumpOutOfRange)?;
+    code.push(0xE9);
+    code.extend_from_slice(&displacement.to_le_bytes());
     debug_assert_eq!(code.len() as u64, TRAMPOLINE_SIZE);
-    code
+    Ok(code)
 }
 
 fn is_bfv(s: &TdvfSection) -> bool {
@@ -381,16 +459,18 @@ impl TdShim {
         guest_mem: &GuestMemoryMmap,
         kernel_entry_addr: u64,
         ram_regions: &[(u64, u64)],
+        acpi_tables: &[&[u8]],
     ) -> Result<()> {
         let hob_section = self.sections.iter().find(|s| is_td_hob(s)).unwrap();
         let hob_size = hob_section.memory_data_size as usize;
         let mut buf = vec![0u8; hob_size];
 
-        write_hob_chain(
+        write_hob_chain_with_acpi(
             &mut buf,
             hob_section.memory_address,
             ram_regions,
             kernel_entry_addr,
+            acpi_tables,
         )?;
 
         guest_mem
@@ -404,6 +484,59 @@ impl TdShim {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initrd_trampoline_is_after_initrd_and_before_kernel() {
+        assert_eq!(
+            initrd_trampoline_addr(0x00a0_0000, 0x004b_2000, 0x0100_0000).unwrap(),
+            0x00eb_2000
+        );
+        assert_eq!(
+            initrd_trampoline_addr(0x00a0_0000, 0x004b_2001, 0x0100_0000).unwrap(),
+            0x00eb_3000
+        );
+        assert!(matches!(
+            initrd_trampoline_addr(0x00a0_0000, 0x0060_0000, 0x0100_0000),
+            Err(Error::TrampolinePlacement)
+        ));
+    }
+
+    #[test]
+    fn trampoline_patches_boot_params_and_jumps_to_kernel_entry() {
+        let initrd_addr = 0x00a0_0000;
+        let initrd_size = 0x004b_2000;
+        let cmdline_addr = 0x0002_0000;
+        let trampoline_addr = 0x00eb_2000;
+        let kernel_entry_addr = 0x0230_9090;
+        let code = build_boot_params_trampoline(
+            initrd_addr,
+            initrd_size,
+            cmdline_addr,
+            trampoline_addr,
+            kernel_entry_addr,
+        )
+        .unwrap();
+
+        assert_eq!(code.len() as u64, TRAMPOLINE_SIZE);
+        assert_eq!(
+            u32::from_le_bytes(code[1..5].try_into().unwrap()),
+            initrd_addr
+        );
+        assert_eq!(
+            u32::from_le_bytes(code[12..16].try_into().unwrap()),
+            initrd_size
+        );
+        assert_eq!(
+            u32::from_le_bytes(code[23..27].try_into().unwrap()),
+            cmdline_addr
+        );
+
+        let displacement = i32::from_le_bytes(code[34..38].try_into().unwrap());
+        assert_eq!(
+            (trampoline_addr + TRAMPOLINE_SIZE).wrapping_add(displacement as u64),
+            kernel_entry_addr
+        );
+    }
 
     fn bfv_section() -> TdvfSection {
         TdvfSection {
@@ -457,7 +590,8 @@ mod tests {
         let sections = vec![bfv_section(), hob_section()];
         validate_sections(&sections).unwrap();
         let found = sections.iter().find(|s| is_td_hob(s)).unwrap();
-        assert_eq!(found.memory_address, hob_addr);
+        let memory_address = found.memory_address;
+        assert_eq!(memory_address, hob_addr);
     }
 
     #[test]
@@ -514,6 +648,28 @@ mod tests {
         write_hob_chain(&mut buf, 0x5000_0000, &[(0, 0x4000_0000)], 0x0100_0000).unwrap();
         let hob_type = u16::from_le_bytes([buf[0], buf[1]]);
         assert_eq!(hob_type, 0x0001, "First HOB must be PHIT");
+    }
+
+    #[test]
+    fn test_acpi_table_is_written_as_a_guid_extension_hob() {
+        let mut buf = vec![0u8; 4096];
+        let table = b"APIC test MADT";
+        write_hob_chain_with_acpi(
+            &mut buf,
+            0x5000_0000,
+            &[(0, 0x4000_0000)],
+            0x0100_0000,
+            &[table],
+        )
+        .unwrap();
+
+        let offset = mem::size_of::<PhitHob>() + mem::size_of::<ResourceHob>();
+        let hob_type = u16::from_le_bytes(buf[offset..offset + 2].try_into().unwrap());
+        let hob_length = u16::from_le_bytes(buf[offset + 2..offset + 4].try_into().unwrap());
+        assert_eq!(hob_type, HOB_TYPE_GUID_EXT);
+        assert_eq!(usize::from(hob_length) % 8, 0);
+        assert_eq!(&buf[offset + 8..offset + 24], &ACPI_TABLE_HOB_GUID);
+        assert_eq!(&buf[offset + 24..offset + 24 + table.len()], table);
     }
 
     #[test]
@@ -576,37 +732,5 @@ mod tests {
             hob_region_addr + hob_length as u64,
             "efi_end_of_hob_list must equal hob_region_addr + chain.len()"
         );
-    }
-
-    #[test]
-    fn test_trampoline_length() {
-        let code = build_boot_params_trampoline(0x00a0_0000, 0x1000, 0x0002_0000);
-        assert_eq!(code.len() as u64, TRAMPOLINE_SIZE);
-    }
-
-    #[test]
-    fn test_trampoline_immediate_values() {
-        let initrd_addr: u32 = 0x00a0_0000;
-        let initrd_size: u32 = 0x0040_0000;
-        let cmdline_addr: u32 = 0x0002_0000;
-        let code = build_boot_params_trampoline(initrd_addr, initrd_size, cmdline_addr);
-
-        // First mov eax, imm32 at offset 1..5
-        assert_eq!(
-            u32::from_le_bytes(code[1..5].try_into().unwrap()),
-            initrd_addr
-        );
-        // Second mov eax, imm32 at offset 11..15
-        assert_eq!(
-            u32::from_le_bytes(code[11..15].try_into().unwrap()),
-            initrd_size
-        );
-        // Third mov eax, imm32 at offset 21..25
-        assert_eq!(
-            u32::from_le_bytes(code[21..25].try_into().unwrap()),
-            cmdline_addr
-        );
-        // Ends with jmp rel32=0
-        assert_eq!(&code[33..38], &[0xE9, 0x00, 0x00, 0x00, 0x00]);
     }
 }
