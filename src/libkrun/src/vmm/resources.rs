@@ -274,6 +274,14 @@ mod tests {
             kernel_cmdline: default_kernel_cmdline(),
             kernel_bundle: Default::default(),
             external_kernel: None,
+            #[cfg(feature = "tee")]
+            qboot_bundle: None,
+            #[cfg(feature = "tee")]
+            initrd_bundle: None,
+            #[cfg(feature = "tdx")]
+            tee_firmware_config: None,
+            #[cfg(feature = "tee")]
+            tee_config: Default::default(),
             smbios_oem_strings: None,
             nested_enabled: false,
             reset_exit_code: None,

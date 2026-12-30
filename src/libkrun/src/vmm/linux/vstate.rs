@@ -2014,7 +2014,7 @@ mod tdx_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "tee")))]
 mod tests {
     use crossbeam_channel::{bounded, unbounded};
     use libc::{_SC_PAGESIZE, sysconf};

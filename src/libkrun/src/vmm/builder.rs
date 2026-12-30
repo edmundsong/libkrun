@@ -3073,7 +3073,7 @@ pub mod tests {
     }
 
     #[test]
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", not(feature = "tee")))]
     fn test_create_vcpus_x86_64() {
         let vcpu_count = 2;
 
@@ -3153,7 +3153,7 @@ pub mod tests {
     }
 
     #[test]
-    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    #[cfg(all(target_arch = "aarch64", target_os = "linux", not(feature = "tee")))]
     fn test_create_vcpus_aarch64() {
         let (guest_memory, mut arch_memory_info, _shm_manager, _payload_config) =
             default_guest_memory(128).unwrap();

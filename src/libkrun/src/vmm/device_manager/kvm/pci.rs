@@ -189,7 +189,7 @@ impl PciHostManager {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "tee")))]
 mod tests {
     use super::super::super::super::builder;
     use super::*;

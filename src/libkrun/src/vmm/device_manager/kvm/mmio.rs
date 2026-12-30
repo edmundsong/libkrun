@@ -315,24 +315,31 @@ impl DeviceInfoForFDT for MMIODeviceInfo {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(feature = "tee"))]
     use super::super::super::super::builder;
     use super::*;
     use arch;
+    #[cfg(not(feature = "tee"))]
     use devices::legacy::DummyIrqChip;
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(feature = "tee")))]
     use devices::legacy::KvmGicV3;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(feature = "tee")))]
     use devices::legacy::KvmIoapic;
     use devices::virtio::{
         ActivateResult, DeviceQueue, InterruptTransport, QueueConfig, VirtioDevice,
     };
+    #[cfg(not(feature = "tee"))]
     use libc::{_SC_PAGESIZE, sysconf};
+    #[cfg(not(feature = "tee"))]
     use std::sync::Arc;
     use utils::errno;
-    use vm_memory::{GuestAddress, GuestMemoryMmap};
+    #[cfg(not(feature = "tee"))]
+    use vm_memory::GuestAddress;
+    use vm_memory::GuestMemoryMmap;
 
     const QUEUE_CONFIG: &[QueueConfig] = &[QueueConfig::new(64)];
 
+    #[cfg(not(feature = "tee"))]
     fn guest_memory() -> GuestMemoryMmap {
         let page_size: usize = unsafe { sysconf(_SC_PAGESIZE).try_into().unwrap() };
         GuestMemoryMmap::from_ranges(&[
@@ -342,6 +349,7 @@ mod tests {
         .unwrap()
     }
 
+    #[cfg(not(feature = "tee"))]
     impl MMIODeviceManager {
         fn register_virtio_device(
             &mut self,
@@ -420,6 +428,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "tee"))]
     fn test_register_virtio_device() {
         let guest_mem = guest_memory();
         let mut arch_mem_info = arch::ArchMemoryInfo::default();
@@ -444,6 +453,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "tee"))]
     fn test_register_too_many_devices() {
         let guest_mem = guest_memory();
         let mut arch_mem_info = arch::ArchMemoryInfo::default();
@@ -543,6 +553,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "tee"))]
     fn test_device_info() {
         let guest_mem = guest_memory();
         let mut arch_mem_info = arch::ArchMemoryInfo::default();
@@ -570,6 +581,7 @@ mod tests {
         assert_eq!(info._len, MMIO_LEN);
     }
     #[test]
+    #[cfg(not(feature = "tee"))]
     fn test_virtio_mmio_devices() {
         let guest_mem = guest_memory();
         let mut arch_mem_info = arch::ArchMemoryInfo::default();
