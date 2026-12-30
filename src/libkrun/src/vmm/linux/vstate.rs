@@ -63,6 +63,61 @@ use kvm_bindings::{
 use kvm_bindings::{KVM_API_VERSION, KVM_SYSTEM_EVENT_RESET, KVM_SYSTEM_EVENT_SHUTDOWN};
 #[cfg(feature = "tee")]
 use kvm_bindings::{KVM_CAP_EXIT_HYPERCALL, KVM_MEMORY_EXIT_FLAG_PRIVATE, kvm_enable_cap};
+
+#[cfg(feature = "tdx")]
+const KVM_EXIT_TDX: u32 = 41;
+#[cfg(feature = "tdx")]
+const KVM_EXIT_TDX_VMCALL: u32 = 1;
+#[cfg(feature = "tdx")]
+const TDVMCALL_MMIO: u64 = 0x30;
+#[cfg(feature = "tdx")]
+const TDVMCALL_STATUS_SUCCESS: u64 = 0;
+#[cfg(feature = "tdx")]
+const TDVMCALL_STATUS_INVALID_OPERAND: u64 = 1 << 63;
+#[cfg(feature = "tdx")]
+const TDVMCALL_MMIO_READ: u64 = 0;
+#[cfg(feature = "tdx")]
+const TDVMCALL_MMIO_WRITE: u64 = 1;
+#[cfg(feature = "tdx")]
+const TDX_48_BIT_SHARED_GPA_MASK: u64 = 1 << 47;
+
+#[cfg(feature = "tdx")]
+#[repr(C)]
+struct KvmTdxVmcall {
+    in_rcx: u64,
+    r10_type: u64,
+    r11_subfunction: u64,
+    in_r12: u64,
+    in_r13: u64,
+    in_r14: u64,
+    in_r15: u64,
+    in_rbx: u64,
+    in_rdi: u64,
+    in_rsi: u64,
+    in_r8: u64,
+    in_r9: u64,
+    in_rdx: u64,
+    status: u64,
+    out_r11: u64,
+    out_r12: u64,
+    out_r13: u64,
+    out_r14: u64,
+    out_r15: u64,
+    out_rbx: u64,
+    out_rdi: u64,
+    out_rsi: u64,
+    out_r8: u64,
+    out_r9: u64,
+    out_rdx: u64,
+}
+
+#[cfg(feature = "tdx")]
+#[repr(C)]
+struct KvmTdxExit {
+    kind: u32,
+    pad: u32,
+    vmcall: KvmTdxVmcall,
+}
 #[cfg(all(feature = "tee", target_arch = "x86_64"))]
 use kvm_bindings::{
     KVM_MEM_GUEST_MEMFD, KVM_MEMORY_ATTRIBUTE_PRIVATE, kvm_create_guest_memfd,
@@ -1486,6 +1541,51 @@ impl Vcpu {
     /// Runs the vCPU in KVM context and handles the kvm exit reason.
     ///
     /// Returns error or enum specifying whether emulation was handled or interrupted.
+    #[cfg(feature = "tdx")]
+    fn handle_tdx_exit(&mut self) -> Result<VcpuEmulation> {
+        let exit = unsafe {
+            let run = self.fd.get_kvm_run();
+            &mut *std::ptr::addr_of_mut!(run.__bindgen_anon_1).cast::<KvmTdxExit>()
+        };
+
+        if exit.kind != KVM_EXIT_TDX_VMCALL {
+            exit.vmcall.status = TDVMCALL_STATUS_INVALID_OPERAND;
+            return Err(Error::VcpuUnhandledKvmExit);
+        }
+        if exit.vmcall.r11_subfunction != TDVMCALL_MMIO {
+            exit.vmcall.status = TDVMCALL_STATUS_INVALID_OPERAND;
+            return Err(Error::VcpuUnsupportedHypercall);
+        }
+
+        let size = usize::try_from(exit.vmcall.in_r12).map_err(|_| Error::VcpuUnhandledKvmExit)?;
+        if !matches!(size, 1 | 2 | 4 | 8) {
+            exit.vmcall.status = TDVMCALL_STATUS_INVALID_OPERAND;
+            return Err(Error::VcpuUnhandledKvmExit);
+        }
+
+        let Some(mmio_bus) = self.mmio_bus.as_ref() else {
+            exit.vmcall.status = TDVMCALL_STATUS_INVALID_OPERAND;
+            return Err(Error::VcpuUnhandledKvmExit);
+        };
+        let address = exit.vmcall.in_r14 & !TDX_48_BIT_SHARED_GPA_MASK;
+        match exit.vmcall.in_r13 {
+            TDVMCALL_MMIO_READ => {
+                let mut data = [0; 8];
+                mmio_bus.read(0, address, &mut data[..size]);
+                exit.vmcall.out_r11 = u64::from_ne_bytes(data);
+            }
+            TDVMCALL_MMIO_WRITE => {
+                mmio_bus.write(0, address, &exit.vmcall.in_r15.to_ne_bytes()[..size]);
+            }
+            _ => {
+                exit.vmcall.status = TDVMCALL_STATUS_INVALID_OPERAND;
+                return Err(Error::VcpuUnhandledKvmExit);
+            }
+        }
+        exit.vmcall.status = TDVMCALL_STATUS_SUCCESS;
+        Ok(VcpuEmulation::Handled)
+    }
+
     fn run_emulation(&mut self) -> Result<VcpuEmulation> {
         // This is a workaround for a kernel bug in the Linux
         // kernel (6.12 and 6.13).
@@ -1499,6 +1599,8 @@ impl Vcpu {
 
         match self.fd.run() {
             Ok(run) => match run {
+                #[cfg(feature = "tdx")]
+                VcpuExit::Unsupported(reason) if reason == KVM_EXIT_TDX => self.handle_tdx_exit(),
                 #[cfg(feature = "tee")]
                 VcpuExit::Hypercall(hypercall) => {
                     if hypercall.nr != 12
@@ -1892,6 +1994,24 @@ enum VcpuEmulation {
     Interrupted,
     Reset,
     Stopped,
+}
+
+#[cfg(all(test, feature = "tdx"))]
+mod tdx_tests {
+    use std::mem::{offset_of, size_of};
+
+    use super::*;
+
+    #[test]
+    fn tdx_exit_layout_matches_kvm_uapi() {
+        assert_eq!(TDX_48_BIT_SHARED_GPA_MASK, 0x8000_0000_0000);
+        assert_eq!(size_of::<KvmTdxExit>(), 208);
+        assert_eq!(offset_of!(KvmTdxExit, vmcall), 8);
+        assert_eq!(offset_of!(KvmTdxVmcall, r11_subfunction), 16);
+        assert_eq!(offset_of!(KvmTdxVmcall, in_r12), 24);
+        assert_eq!(offset_of!(KvmTdxVmcall, status), 104);
+        assert_eq!(offset_of!(KvmTdxVmcall, out_r11), 112);
+    }
 }
 
 #[cfg(test)]

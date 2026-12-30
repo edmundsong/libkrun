@@ -1003,6 +1003,13 @@ pub fn build_microvm(
     #[cfg(feature = "tee")]
     let tee = vm_resources.tee_config().tee;
 
+    #[cfg(feature = "tdx")]
+    let split_irqchip = effective_split_irqchip(vm_resources.split_irqchip, tee);
+    #[cfg(not(feature = "tdx"))]
+    let split_irqchip = vm_resources.split_irqchip;
+    #[cfg(feature = "tdx")]
+    info!("TDX split irqchip enabled: {split_irqchip}");
+
     #[cfg(feature = "amd-sev")]
     let snp_launcher = match tee {
         Tee::Snp => Some(
@@ -1275,7 +1282,7 @@ pub fn build_microvm(
     // while on aarch64 we need to do it the other way around.
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     {
-        let ioapic: Box<dyn IrqChipT> = if vm_resources.split_irqchip {
+        let ioapic: Box<dyn IrqChipT> = if split_irqchip {
             Box::new(
                 IoApic::new(vm.fd(), _sender.clone())
                     .map_err(StartMicrovmError::CreateKvmIrqChip)?,
@@ -1287,7 +1294,7 @@ pub fn build_microvm(
 
         attach_legacy_devices(
             &vm,
-            vm_resources.split_irqchip,
+            split_irqchip,
             &mut pio_device_manager,
             &mut mmio_device_manager,
             Some(intc.clone()),
@@ -2420,6 +2427,11 @@ fn validate_tee_config(tee: Tee) -> std::result::Result<(), StartMicrovmError> {
     }
 }
 
+#[cfg(feature = "tdx")]
+fn effective_split_irqchip(requested: bool, tee: Tee) -> bool {
+    requested || matches!(tee, Tee::Tdx)
+}
+
 #[cfg(all(feature = "tee", not(target_arch = "x86_64")))]
 fn validate_tee_config(_tee: Tee) -> std::result::Result<(), StartMicrovmError> {
     Err(StartMicrovmError::InvalidTee)
@@ -3095,6 +3107,13 @@ pub mod tests {
         )
         .unwrap();
         assert_eq!(vcpu_vec.len(), vcpu_count as usize);
+    }
+
+    #[cfg(feature = "tdx")]
+    #[test]
+    fn test_tdx_requires_split_irqchip() {
+        assert!(effective_split_irqchip(false, Tee::Tdx));
+        assert!(effective_split_irqchip(true, Tee::Tdx));
     }
 
     #[cfg(feature = "tdx")]

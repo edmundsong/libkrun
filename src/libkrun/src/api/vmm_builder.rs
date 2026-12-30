@@ -197,6 +197,9 @@ impl<'vmm> VmmBuilder<'vmm> {
         Ok(self)
     }
 
+    /// Use a userspace IOAPIC on x86_64. TDX always uses this path regardless of
+    /// `enabled`, because KVM's TDX split-irqchip mode does not provide an
+    /// in-kernel IOAPIC.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn split_irqchip(&mut self, enabled: bool) -> Result<&mut Self, ConfigurationError> {
         if enabled && !cfg!(target_arch = "x86_64") {
