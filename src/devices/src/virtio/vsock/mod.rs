@@ -127,6 +127,7 @@ mod defs {
         pub const VIRTIO_F_IN_ORDER: usize = 35;
         /// The device conforms to the virtio spec version 1.0.
         pub const VIRTIO_F_VERSION_1: u32 = 32;
+        pub const VIRTIO_F_ACCESS_PLATFORM: u32 = 33;
         /// The device supports DGRAM.
         pub const VIRTIO_VSOCK_F_DGRAM: u32 = 3;
 

@@ -30,7 +30,8 @@ pub(crate) const CONTROL_TXQ_INDEX: usize = 3;
 
 pub(crate) const AVAIL_FEATURES: u64 = (1 << uapi::VIRTIO_CONSOLE_F_SIZE as u64)
     | (1 << uapi::VIRTIO_CONSOLE_F_MULTIPORT as u64)
-    | (1 << uapi::VIRTIO_F_VERSION_1 as u64);
+    | (1 << uapi::VIRTIO_F_VERSION_1 as u64)
+    | ((cfg!(feature = "tdx") as u64) << uapi::VIRTIO_F_ACCESS_PLATFORM);
 
 #[derive(Copy, Clone, Debug, Default)]
 #[repr(C, packed)]

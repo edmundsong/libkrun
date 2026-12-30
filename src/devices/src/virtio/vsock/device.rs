@@ -33,7 +33,8 @@ pub(crate) const EVQ_INDEX: usize = 2;
 ///   them available.
 pub(crate) const AVAIL_FEATURES: u64 = (1 << uapi::VIRTIO_F_VERSION_1 as u64)
     | (1 << uapi::VIRTIO_F_IN_ORDER as u64)
-    | (1 << uapi::VIRTIO_VSOCK_F_DGRAM);
+    | (1 << uapi::VIRTIO_VSOCK_F_DGRAM)
+    | ((cfg!(feature = "tdx") as u64) << uapi::VIRTIO_F_ACCESS_PLATFORM);
 
 pub struct Vsock {
     cid: u64,
