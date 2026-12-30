@@ -121,6 +121,44 @@ PY
 The expected SONAME is `libkrunfw-tdx.so.6`, and the expected ABI is 6. Use the
 actual install directory on systems that do not use `lib64`.
 
+## Reproducible Nix and mkosi build
+
+The `cc-build/` directory also provides a pinned Nix flake and mkosi
+configuration that build the TDX components reproducibly:
+
+- `libkrun-tdx.so.2.0.0` and `examples/launch-tee`;
+- a patched TDX Linux `vmlinux` and the `libkrunfw-tdx.so.6` bundle;
+- a qboot image whose kernel entry is derived from the built `vmlinux`;
+- a deterministic BusyBox/mkosi-derived initramfs;
+- a TD-Shim TDVF image and a combined artifact directory with an integrity
+  manifest;
+- a static workload binary, a minimal ext4 workload root image, and a workload
+  initramfs with a second combined artifact directory and manifest.
+
+From `libkrun/cc-build/`:
+
+```bash
+nix build .#tdx-artifacts
+nix build .#tdx-workload-artifacts
+nix flake check
+nix run .#test-tdx
+LIBKRUN_TDX_USE_QBOOT=1 nix run .#test-tdx
+nix run .#test-tdx-workload
+LIBKRUN_TDX_USE_QBOOT=1 nix run .#test-tdx-workload
+```
+
+The default test path is TD-Shim; `LIBKRUN_TDX_USE_QBOOT=1` selects qboot.
+Both minimal boot paths reached `TDX_BOOT_OK` with the Nix-built artifacts on
+the TDX test host. The Nix kernel command line uses the runtime IRQ layout
+(console 5, block devices 6 and 7, vsock 9, skipping RTC IRQ 8). Both workload
+paths also reached root mount, received
+`TDX_SHIM_PROXY_RESPONSE: HTTP/1.1 200 Connection established`, emitted
+`TDX_SHIM_SMOKE_OK`, and reported workload exit status 0 using disposable raw
+images. The workload init intentionally keeps the VM alive, so a launcher
+timeout after the markers is expected. These tests do not include attestation.
+See [`cc-build/README.md`](../cc-build/README.md) for the full build matrix,
+pinning notes, artifact hashes, and disposable-image test instructions.
+
 ## Runtime setup
 
 ```bash
